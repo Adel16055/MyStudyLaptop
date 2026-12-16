@@ -1,0 +1,7 @@
+bin/
+obj/
+.env
+.git
+.env.*
+.DS_Store
+private-photos/

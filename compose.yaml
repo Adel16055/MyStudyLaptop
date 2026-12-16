@@ -1,0 +1,61 @@
+services:
+  app:
+    build: .
+    ports:
+      - "127.0.0.1:${API_PORT:-8080}:8080"
+    environment:
+      Component: api
+      BotApiKey: "${BOT_API_KEY:?Set BOT_API_KEY in .env}"
+      ConnectionStrings__Postgres: "Host=postgres;Database=${POSTGRES_DB:-mystudy};Username=${POSTGRES_USER:-mystudy};Password=${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env};GSS Encryption Mode=Disable"
+      RabbitMq: "${RABBITMQ_URI:?Set RABBITMQ_URI in .env}"
+      Organizations: "${ORGANIZATIONS:-Демонстрационный университет}"
+      BootstrapAdminTelegramId: "${BOOTSTRAP_ADMIN_TELEGRAM_ID:-}"
+      Redis: redis:6379
+      Photos__Directory: /app-data/photos
+      Photos__MaxBytes: "${PHOTO_MAX_BYTES:-2000000}"
+      Photos__Formats: "${PHOTO_FORMATS:-jpeg,png}"
+    volumes:
+      - photos:/app-data/photos
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_started
+  bot:
+    build: .
+    environment:
+      Component: bot
+      BackendUrl: http://app:8080/
+      BotApiKey: "${BOT_API_KEY:?Set BOT_API_KEY in .env}"
+      Telegram__Token: "${TELEGRAM_TOKEN:-}"
+      RabbitMq: "${RABBITMQ_URI:?Set RABBITMQ_URI in .env}"
+      Photos__MaxBytes: "${PHOTO_MAX_BYTES:-2000000}"
+    depends_on:
+      - app
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: "${POSTGRES_DB:-mystudy}"
+      POSTGRES_USER: "${POSTGRES_USER:-mystudy}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+  redis:
+    image: redis:7-alpine
+  rabbitmq:
+    image: rabbitmq:4-alpine
+    environment:
+      RABBITMQ_DEFAULT_USER: "${RABBITMQ_USER:-mystudy}"
+      RABBITMQ_DEFAULT_PASS: "${RABBITMQ_PASSWORD:?Set RABBITMQ_PASSWORD in .env}"
+    volumes:
+      - rabbit-data:/var/lib/rabbitmq
+    hostname: mystudy-rabbit
+volumes:
+  postgres-data:
+  rabbit-data:
+  photos:
