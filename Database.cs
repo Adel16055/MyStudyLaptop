@@ -20,7 +20,7 @@ sealed class Database(NpgsqlDataSource source)
         await using var tx = await connection.BeginTransactionAsync();
         var db = new Query(connection, tx);
         await db.Run(await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "schema.sql")));
-        foreach (var organization in (config["Organizations"] ?? "Демонстрационный университет")
+        foreach (var organization in (config["Organizations"] ?? "КФУ")
                      .Split('|', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
             await db.Run("INSERT INTO organizations(name) VALUES(@name) ON CONFLICT DO NOTHING", ("name", organization));
 

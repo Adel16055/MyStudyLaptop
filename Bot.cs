@@ -23,7 +23,8 @@ sealed class Bot(TelegramGateway telegram, IConfiguration config, ILogger<Bot> l
         {
             try
             {
-                var updates = await telegram.Call("getUpdates", new { offset, timeout = 25, allowed_updates = new[] { "message" } }, ct);
+                var updates = await telegram.Call("getUpdates",
+                    new { offset, timeout = 25, allowed_updates = new[] { "message", "callback_query" } }, ct);
                 if (!connected)
                 {
                     logger.LogInformation("Соединение с Telegram Bot API установлено.");
@@ -31,13 +32,19 @@ sealed class Bot(TelegramGateway telegram, IConfiguration config, ILogger<Bot> l
                 }
                 foreach (var update in updates.EnumerateArray())
                 {
-                    if (update.TryGetProperty("message", out var message) &&
+                    var isCallback = update.TryGetProperty("callback_query", out var callback);
+                    var source = isCallback ? callback : update;
+                    if (source.TryGetProperty("message", out var message) &&
                         message.GetProperty("chat").GetProperty("type").GetString() == "private")
                     {
-                        var sender = message.GetProperty("from");
+                        var sender = (isCallback ? callback : message).GetProperty("from");
                         var id = sender.GetProperty("id").GetInt64();
                         var username = sender.TryGetProperty("username", out var handle) ? handle.GetString() : null;
-                        try { await Handle(id, username, message, ct); }
+                        try
+                        {
+                            if (isCallback) await HandleRentalButton(id, callback, ct);
+                            else await Handle(id, username, message, ct);
+                        }
                         catch (Rule e) { await telegram.Send(id, e.Message, ct); }
                         catch (Exception e) when (!ct.IsCancellationRequested)
                         {
@@ -54,6 +61,39 @@ sealed class Bot(TelegramGateway telegram, IConfiguration config, ILogger<Bot> l
                 await Task.Delay(TimeSpan.FromSeconds(5), ct);
             }
         }
+    }
+
+    private async Task HandleRentalButton(long user, JsonElement callback, CancellationToken ct)
+    {
+        await telegram.Call("answerCallbackQuery", new { callback_query_id = callback.GetProperty("id").GetString() }, ct);
+        var parts = callback.GetProperty("data").GetString()!.Split(':');
+        if (parts.Length != 3 || !int.TryParse(parts[1], out var laptopId) || laptopId <= 0 ||
+            !int.TryParse(parts[2], out var selection) || selection <= 0)
+            throw new Rule("Откройте /catalog и выберите ноутбук заново.");
+
+        if (parts[0] == "rent")
+        {
+            await Post(user, "rentals/create", new { id = laptopId, periodId = selection }, ct);
+            return;
+        }
+        if (parts[0] != "periods") throw new Rule("Откройте /catalog и выберите ноутбук заново.");
+
+        using var response = await Request(user, $"rental-periods?page={selection}", null, ct);
+        var periods = await response.Content.ReadFromJsonAsync<JsonElement>(cancellationToken: ct);
+        var buttons = periods.EnumerateArray().Select(period =>
+            new TelegramButton(
+                $"{period.GetProperty("name").GetString()} · до {period.GetProperty("end_date").GetString()}",
+                $"rent:{laptopId}:{period.GetProperty("id").GetInt32()}")).ToList();
+        if (buttons.Count == 0)
+        {
+            await telegram.Send(user, selection == 1
+                ? "У вашего университета сейчас нет действующих учебных периодов."
+                : "Больше действующих учебных периодов нет.", ct);
+            return;
+        }
+        if (buttons.Count == 5 && selection < 100000)
+            buttons.Add(new TelegramButton("Следующие периоды", $"periods:{laptopId}:{selection + 1}"));
+        await telegram.SendWithButtons(user, "Выберите учебный период для аренды.", buttons, ct);
     }
 
     private async Task Handle(long id, string? username, JsonElement message, CancellationToken ct)
@@ -98,7 +138,7 @@ sealed class Bot(TelegramGateway telegram, IConfiguration config, ILogger<Bot> l
 
         (string Route, object Data) request = command switch
         {
-            "/register" => ("users/register", new { organizationId = Num(0), name = username }),
+            "/register" => ("users/register", new { organizationId = parts.Length == 1 ? 0 : Num(0), name = username }),
             "/org_add" => ("organizations/create", new { name = Arg(0) }),
             "/user_active" => ("users/active", new { id = Num(0), enabled = Flag(1) }),
             "/grant" or "/revoke_role" => ("roles/" + (command == "/grant" ? "grant" : "revoke"), new { id = Num(0), kind = Arg(1) }),
@@ -163,18 +203,27 @@ sealed class Bot(TelegramGateway telegram, IConfiguration config, ILogger<Bot> l
     {
         using var response = await Request(id, $"{group}?page={page}", null, ct);
         var result = await response.Content.ReadFromJsonAsync<JsonElement>(cancellationToken: ct);
-        var blocks = result.EnumerateArray().Select(row => string.Join("\n", row.EnumerateObject()
-            .Where(item => item.Value.ValueKind != JsonValueKind.Null)
-            .Select(item => $"{Labels.GetValueOrDefault(item.Name, item.Name)} · {item.Value}"))).ToArray();
-        if (blocks.Length == 0) { await telegram.Send(id, "На этой странице записей нет.", ct); return; }
-        foreach (var block in blocks)
-            await telegram.Send(id, block.Length > 3900 ? block[..3900] : block, ct);
-        if (blocks.Length == 5) await telegram.Send(id, $"Следующая страница — /{group} {page + 1}", ct);
+        if (result.GetArrayLength() == 0) { await telegram.Send(id, "На этой странице записей нет.", ct); return; }
+        foreach (var row in result.EnumerateArray())
+        {
+            var block = string.Join("\n", row.EnumerateObject()
+                .Where(item => item.Value.ValueKind != JsonValueKind.Null && item.Name != "is_student")
+                .Where(item => group != "profile" || item.Name != "organization_id")
+                .Select(item => $"{Labels.GetValueOrDefault(item.Name, item.Name)} · {item.Value}"));
+            if (block.Length > 3900) block = block[..3900];
+            if (group == "catalog" && row.GetProperty("is_student").GetBoolean() && row.GetProperty("accepts_requests").GetBoolean())
+                await telegram.SendWithButtons(id, block,
+                    [new TelegramButton("Взять в аренду", $"periods:{row.GetProperty("id").GetInt32()}:1")], ct);
+            else
+                await telegram.Send(id, block, ct);
+        }
+        if (result.GetArrayLength() == 5) await telegram.Send(id, $"Следующая страница — /{group} {page + 1}", ct);
     }
 
     private static readonly Dictionary<string, string> Labels = new()
     {
         ["id"]="ID", ["name"]="Название", ["organization"]="Организация", ["organization_id"]="ID организации",
+        ["university"]="Университет",
         ["laptop_id"]="ID ноутбука", ["student_id"]="ID студента", ["user_id"]="ID пользователя",
         ["status"]="Статус", ["verification_status"]="Верификация", ["description"]="Описание",
         ["student_number"]="Студбилет", ["expected_return_at"]="Вернуть до", ["rejection_reason"]="Причина отказа",
@@ -188,13 +237,13 @@ sealed class Bot(TelegramGateway telegram, IConfiguration config, ILogger<Bot> l
         MyStudyLaptop · аренда ноутбуков
 
         /organizations — список организаций
-        /register ID_организации — регистрация
+        /register — регистрация в организации по умолчанию
         /profile — мой профиль и роли
         Студент отправляет фото студбилета с его номером в подписи в этот чат.
 
         Студент
-        /catalog · /periods · /rentals
-        /rent ID_ноутбука|ID_периода
+        /catalog — выберите ноутбук и нажмите «Взять в аренду»
+        /rentals — мои заявки
         /cancel ID_заявки
 
         Администратор

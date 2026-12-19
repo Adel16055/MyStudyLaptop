@@ -28,7 +28,7 @@ sealed class Platform(Database database, IConfiguration config)
         if (group == "users" && action == "register")
         {
             var id = await db.Scalar("""
-                INSERT INTO users(telegram_id,username,organization_id) VALUES(@tg,@name,@org)
+                INSERT INTO users(telegram_id,username,organization_id) VALUES(@tg,@name,COALESCE(NULLIF(@org, 0), (SELECT min(id) FROM organizations)))
                 ON CONFLICT (telegram_id) DO NOTHING RETURNING id
                 """, ("tg", telegram), ("name", x.Name?.Trim() is { Length: > 0 and <= 100 } name ? name : null),
                 ("org", x.OrganizationId));
@@ -241,19 +241,23 @@ sealed class Platform(Database database, IConfiguration config)
                 sql = "SELECT id,name FROM organizations ORDER BY id"; break;
             case "profile":
                 sql = """
-                    SELECT u.id,u.organization_id,ARRAY(SELECT role FROM user_roles WHERE user_id=u.id) AS roles,
-                        p.verification_status FROM users u LEFT JOIN student_profiles p ON p.user_id=u.id WHERE u.id=@actor
+                    SELECT u.id,u.organization_id,o.name AS university,
+                        ARRAY(SELECT role FROM user_roles WHERE user_id=u.id) AS roles,p.verification_status
+                    FROM users u JOIN organizations o ON o.id=u.organization_id
+                    LEFT JOIN student_profiles p ON p.user_id=u.id WHERE u.id=@actor
                     """; break;
             case "catalog":
                 if (!admin) Require(actor!, "Student");
                 sql = """
                     SELECT l.id,l.name,o.name AS organization,l.status,l.description,l.processor,l.ram_size,l.storage_size,l.has_gpu,l.vram_size,
-                        NOT EXISTS(SELECT 1 FROM rental_requests WHERE laptop_id=l.id AND status='Approved') AS accepts_requests
+                        NOT EXISTS(SELECT 1 FROM rental_requests WHERE laptop_id=l.id AND status='Approved') AS accepts_requests,
+                        @student AS is_student
                     FROM laptops l JOIN organizations o ON o.id=l.organization_id
                     WHERE l.status IN ('Available','Reserved') ORDER BY l.id
                     """; break;
+            case "rental-periods":
             case "periods":
-                if (!admin) Require(actor!, "Student");
+                if (!admin || group == "rental-periods") Require(actor!, "Student");
                 sql = """
                     SELECT id,organization_id,name,period_type,start_date,end_date FROM academic_periods
                     WHERE @admin OR (organization_id=@org AND (now() AT TIME ZONE 'Europe/Moscow')::date BETWEEN start_date AND end_date)
@@ -296,6 +300,7 @@ sealed class Platform(Database database, IConfiguration config)
                 throw new Rule("Раздел не найден.", 404);
         }
         return await db.Rows(sql + " LIMIT 5 OFFSET @offset", ("actor", actor?.Id ?? 0),
-            ("org", actor?.OrganizationId ?? 0), ("admin", admin), ("offset", (page - 1) * 5));
+            ("org", actor?.OrganizationId ?? 0), ("admin", admin && group != "rental-periods"),
+            ("student", actor?.Has("Student") == true), ("offset", (page - 1) * 5));
     });
 }

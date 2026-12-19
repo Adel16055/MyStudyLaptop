@@ -21,6 +21,14 @@ sealed class TelegramGateway(IConfiguration config) : IDisposable
     public Task<JsonElement> Send(long chat, string text, CancellationToken ct) =>
         Call("sendMessage", new { chat_id = chat, text }, ct);
 
+    public Task<JsonElement> SendWithButtons(long chat, string text, IReadOnlyList<TelegramButton> buttons, CancellationToken ct) =>
+        Call("sendMessage", new
+        {
+            chat_id = chat,
+            text,
+            reply_markup = new { inline_keyboard = buttons.Select(button => new[] { button }) }
+        }, ct);
+
     public async Task<byte[]> Download(string fileId, CancellationToken ct)
     {
         var file = await Call("getFile", new { file_id = fileId }, ct);
@@ -53,6 +61,8 @@ sealed class TelegramGateway(IConfiguration config) : IDisposable
 
     public void Dispose() => http.Dispose();
 }
+
+sealed record TelegramButton(string text, string callback_data);
 
 sealed class TelegramFailure(HttpStatusCode status) : Exception
 {

@@ -8,7 +8,7 @@ services:
       BotApiKey: "${BOT_API_KEY:?Set BOT_API_KEY in .env}"
       ConnectionStrings__Postgres: "Host=postgres;Database=${POSTGRES_DB:-mystudy};Username=${POSTGRES_USER:-mystudy};Password=${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env};GSS Encryption Mode=Disable"
       RabbitMq: "${RABBITMQ_URI:?Set RABBITMQ_URI in .env}"
-      Organizations: "${ORGANIZATIONS:-Демонстрационный университет}"
+      Organizations: "${ORGANIZATIONS:-КФУ}"
       BootstrapAdminTelegramId: "${BOOTSTRAP_ADMIN_TELEGRAM_ID:-}"
       Redis: redis:6379
       Photos__Directory: /app-data/photos
